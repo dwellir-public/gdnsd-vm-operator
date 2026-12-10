@@ -69,7 +69,11 @@ class Manager:
         if operation == "status":
             return self.status()
         if operation == "snapshot":
-            zones = request.get("zones", ["n.dwellir.com", "x.dwellir.com"])
+            if "zones" not in request:
+                raise WorkloadError(
+                    "snapshot requires an explicit zones list; use [] for config only"
+                )
+            zones = request["zones"]
             if not isinstance(zones, list) or len(zones) > 64:
                 raise WorkloadError("zones must be a list of at most 64 names")
             names = ["config"]

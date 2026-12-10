@@ -33,8 +33,7 @@ def test_relation_publishes_principal_topology():
     assert f"gdnsd_scrape_success{{{selector}}} == 0" in rule["expr"]
     assert rule["for"] == "2m"
     assert rule["annotations"]["runbook_url"] == (
-        "https://docs.internal.dwellir.com/docs/operations/"
-        "grafana_alert_runbooks/gra_0017_gdnsd_down"
+        "https://github.com/dwellir-public/gdnsd-vm-operator#metrics-and-logs"
     )
     assert rule["annotations"]["summary"].startswith("[GRA-0017]")
 
