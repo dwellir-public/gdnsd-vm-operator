@@ -43,6 +43,14 @@ def request(manager, **extra):
     }
 
 
+def test_snapshot_requires_explicit_zone_selection(manager):
+    host, _ = manager
+    snapshot = {"version": 1, "operation": "snapshot"}
+    with pytest.raises(WorkloadError, match="requires an explicit zones list"):
+        host.handle(snapshot)
+    assert set(host.handle(snapshot | {"zones": []})["files"]) == {"config"}
+
+
 def test_protocol_capability_is_available():
     import importlib.util
 

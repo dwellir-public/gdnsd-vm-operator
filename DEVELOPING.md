@@ -32,11 +32,11 @@ uv run tox -e integration
 
 Omit `GDNSD_DEPLOY` to validate an existing deployment. Set `GDNSD_REFRESH=1`
 to exercise refresh from the specified local artifact. Use a different artifact
-revision for refresh checks. Record-writing checks use the lab zone defined in
-`tests/integration/test_live.py`. Global configuration changes are tested only on
-a fresh model and require `GDNSD_TEST_GLOBAL=1`. Set `GDNSD_TEST_GEOIP=1` on that fresh
-model to exercise URL memory, data validation and replacement with the pinned
-MaxMind test fixture. This is test data, not a production GeoIP update.
+revision for refresh checks. The suite creates its own `.example.test` zones and
+queries gdnsd directly on the unit's loopback interface. Global configuration
+checks require a fresh model and `GDNSD_TEST_GLOBAL=1`. Set `GDNSD_TEST_GEOIP=1`
+on that model to test raw and compressed downloads, recovery from invalid data,
+and routing with the pinned MaxMind fixture served over HTTP on loopback.
 
 ## Releases
 

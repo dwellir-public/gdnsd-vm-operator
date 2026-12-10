@@ -5,7 +5,7 @@ import json
 import subprocess
 
 import pytest
-from test_live import action, target  # noqa: F401
+from test_live import action
 
 
 def request(juju, app, payload, *, success=True):
@@ -35,7 +35,7 @@ def request(juju, app, payload, *, success=True):
     return envelope.get("result", envelope)
 
 
-def test_installed_helper_snapshot_status_and_transaction(target):  # noqa: F811
+def test_installed_helper_snapshot_status_and_transaction(target):
     """Reject invalid data and stale release identities, then repair a test zone."""
     juju, app, _ = target
     zone = "ssh-ci.example.test"

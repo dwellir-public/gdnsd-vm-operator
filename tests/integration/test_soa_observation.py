@@ -5,7 +5,7 @@ import json
 import re
 import shlex
 
-from test_live import action, target  # noqa: F401
+from test_live import action, ensure_local_zone, unrelated_zone_hashes
 
 
 def serials(juju, app):
@@ -14,9 +14,10 @@ def serials(juju, app):
     return info, json.loads(info["zone-serials-json"])
 
 
-def test_soa_observation_matches_local_dns(target):  # noqa: F811
+def test_soa_observation_matches_local_dns(target):
     """Expose each configured zone's actual served serial and compact status."""
     juju, app, _ = target
+    ensure_local_zone(juju, app)
     info, zones = serials(juju, app)
     assert zones and info["zone-serials-ok"] in (True, "true")
     for zone, item in zones.items():
@@ -33,7 +34,7 @@ def test_soa_observation_matches_local_dns(target):  # noqa: F811
     assert message.startswith("running;") and "SOA " in message
 
 
-def test_soa_observation_mismatch_waits_and_recovers(target):  # noqa: F811
+def test_soa_observation_mismatch_waits_and_recovers(target):
     """Keep the last served zone while an invalid on-disk candidate is diagnosed."""
     juju, app, _ = target
     zone = "soa-observation.example.test"
@@ -51,9 +52,8 @@ def test_soa_observation_mismatch_waits_and_recovers(target):  # noqa: F811
         valid = valid.replace("2026103001", str(max(old + 1, 2026103001)))
     initial = int(re.search(r"SOA\s+\S+\s+\S+\s+(\d+)", valid)[1])
     final = valid.replace(str(initial), str(initial + 2), 1)
-    other_before = juju.ssh(
-        f"{app}/0", "sudo sha256sum /etc/gdnsd/config /etc/gdnsd/zones/x.dwellir.com"
-    )
+    other_before = juju.ssh(f"{app}/0", "sudo sha256sum /etc/gdnsd/config")
+    other_zones = unrelated_zone_hashes(juju, app, zone)
     try:
         action(
             juju,
@@ -110,7 +110,5 @@ def test_soa_observation_mismatch_waits_and_recovers(target):  # noqa: F811
     assert zones[zone]["configured-serial"] == zones[zone]["served-serial"] == initial + 2
     assert info["zone-serials-ok"] in (True, "true")
     assert juju.status().apps[app].units[f"{app}/0"].workload_status.current == "active"
-    assert (
-        juju.ssh(f"{app}/0", "sudo sha256sum /etc/gdnsd/config /etc/gdnsd/zones/x.dwellir.com")
-        == other_before
-    )
+    assert juju.ssh(f"{app}/0", "sudo sha256sum /etc/gdnsd/config") == other_before
+    assert unrelated_zone_hashes(juju, app, zone) == other_zones

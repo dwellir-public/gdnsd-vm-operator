@@ -415,8 +415,8 @@ on stdout. Every request requires `"version":1` and an `operation`. Responses ar
 `{"version":1,"ok":true,"result":{...}}`, or
 `{"version":1,"ok":false,"error":"..."}` with a nonzero exit status.
 
-- `snapshot` accepts an optional `zones` list. Pass it explicitly when writing
-  a new client; omission uses the helper's built-in default selection.
+- `snapshot` requires an explicit `zones` list. Pass `[]` for a config-only
+  snapshot.
   `result.files` contains `config` and selected `zones/<fqdn>`
   entries with `sha256`, `content-b64` and `exists`. A missing file has digest
   `absent`. `result.deployment` contains the last release checkpoint, or `{}`

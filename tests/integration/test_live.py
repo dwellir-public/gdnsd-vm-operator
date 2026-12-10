@@ -1,34 +1,18 @@
-"""Retained-model checks for a local gdnsd-vm artifact and x-only updates."""
+"""Retained-model checks for a local gdnsd-vm artifact and local DNS updates."""
 
 import base64
+import hashlib
+import io
+import json
 import os
 import re
 import shlex
 import subprocess
+import tarfile
 from pathlib import Path
 
 import jubilant
 import pytest
-
-
-@pytest.fixture(scope="module")
-def target():
-    """Select an explicitly opted-in test model and retain every resource."""
-    model = os.environ.get("TEST_MODEL", "")
-    artifact = Path(os.environ.get("CHARM_PATH", "missing.charm")).resolve()
-    if not model or ":" not in model or os.environ.get("GDNSD_NONPRODUCTION") != "1":
-        pytest.skip("set TEST_MODEL=CONTROLLER:MODEL and GDNSD_NONPRODUCTION=1")
-    if not artifact.is_file():
-        pytest.fail("CHARM_PATH must identify a built local charm")
-    app = os.environ.get("TEST_APPLICATION", "gdnsd-vm")
-    juju = jubilant.Juju(model=model, wait_timeout=600)
-    status = juju.status()
-    assert status.model.name == model.split(":", 1)[1].split("/")[-1]
-    if os.environ.get("GDNSD_DEPLOY") == "1":
-        assert app not in status.apps, "refusing to replace an existing application"
-        juju.deploy(artifact, app, base="ubuntu@24.04", to=os.environ.get("TEST_MACHINE", "0"))
-    juju.wait(lambda s: app in s.apps and jubilant.all_active(s, app), timeout=600)
-    return juju, app, artifact
 
 
 def action(juju, app, name, params):
@@ -41,37 +25,59 @@ def action(juju, app, name, params):
     return results
 
 
-def unrelated_zone_hashes(juju, app):
+LOCAL_ZONE = "charm.example.test"
+ZONE_MARKER = "; owned by the gdnsd-vm integration suite\n"
+
+
+def ensure_local_zone(juju, app):
+    """Load a self-contained zone and refuse to overwrite a caller-owned file."""
+    current = action(juju, app, "get-config", {"zone": LOCAL_ZONE})
+    if current["exists"]:
+        content = base64.b64decode(current["content-b64"]).decode()
+        assert content.startswith(ZONE_MARKER), "refusing to overwrite a caller-owned zone"
+        return current
+    content = ZONE_MARKER + (
+        "$TTL 60\n@ SOA ns.charm.example.test. ops.example.test. 1 60 30 86400 10\n"
+        "@ NS ns.charm.example.test.\nns A 192.0.2.53\nstatic A 192.0.2.100\n"
+    )
+    action(
+        juju,
+        app,
+        "apply-config",
+        {
+            "zone": LOCAL_ZONE,
+            "expected-sha256": current["sha256"],
+            "content-b64": base64.b64encode(content.encode()).decode(),
+        },
+    )
+    return action(juju, app, "get-config", {"zone": LOCAL_ZONE})
+
+
+def unrelated_zone_hashes(juju, app, selected=LOCAL_ZONE):
     """Inspect unselected zones and reject indirection or incomplete inspection."""
     script = """
 import hashlib
+import sys
 from pathlib import Path
 lines = []
 for path in sorted(Path('/etc/gdnsd/zones').iterdir()):
     if path.is_symlink() or not path.is_file():
         raise RuntimeError('lab zone directory contains an indirect or non-file entry')
-    if path.name != 'x.dwellir.com':
+    if path.name != sys.argv[1]:
         with path.open('rb') as stream:
             digest = hashlib.file_digest(stream, 'sha256').hexdigest()
         lines.append(digest + '  ' + path.name)
 print('\\n'.join(lines))
 """
-    return juju.ssh(f"{app}/0", "sudo python3 -c " + shlex.quote(script))
+    return juju.ssh(f"{app}/0", shlex.join(["sudo", "python3", "-c", script, selected]))
 
 
 def test_zone_roundtrip_validation_and_conflicts(target):
-    """Accept a valid x update and reject invalid or stale candidates."""
+    """Accept a valid local update and reject invalid or stale candidates."""
     juju, app, _ = target
     before_other_zones = unrelated_zone_hashes(juju, app)
-    old = action(juju, app, "get-config", {"scope": "zone", "zone": "x.dwellir.com"})
+    old = ensure_local_zone(juju, app)
     content = base64.b64decode(old["content-b64"]).decode()
-    if not old["exists"]:
-        content = (
-            "$TTL 60\n@ 10 SOA ns1.x.dwellir.com. ops.dwellir.com. "
-            "2026102801 60 30 86400 10\n@ 60 NS ns1.x.dwellir.com.\n"
-            "@ 60 NS ns2.x.dwellir.com.\nns1 60 A 44.201.71.32\n"
-            "ns2 60 A 18.181.231.202\nstatic A 192.0.2.100\n"
-        )
     # Use a static test label so existing health/routing resources stay untouched.
     content = re.sub(r"^charm-check\s+.*\n", "", content, flags=re.MULTILINE)
     content += "charm-check 60 A 192.0.2.201\n"
@@ -80,16 +86,16 @@ def test_zone_roundtrip_validation_and_conflicts(target):
     content = content[: serial.start(2)] + str(int(serial[2]) + 1) + content[serial.end(2) :]
     params = {
         "scope": "zone",
-        "zone": "x.dwellir.com",
+        "zone": LOCAL_ZONE,
         "expected-sha256": old["sha256"],
         "content-b64": base64.b64encode(content.encode()).decode(),
     }
     preview = action(juju, app, "validate-config", params)
     assert preview["validated"] and not preview["changed"]
-    assert action(juju, app, "get-config", {"zone": "x.dwellir.com"})["sha256"] == old["sha256"]
+    assert action(juju, app, "get-config", {"zone": LOCAL_ZONE})["sha256"] == old["sha256"]
     applied = action(juju, app, "apply-config", params)
     assert applied["changed"]
-    current = action(juju, app, "get-config", {"zone": "x.dwellir.com"})
+    current = action(juju, app, "get-config", {"zone": LOCAL_ZONE})
     assert current["sha256"] == applied["sha256"]
     assert base64.b64decode(current["content-b64"]).decode() == content
     with pytest.raises(jubilant.TaskError):
@@ -103,10 +109,10 @@ def test_zone_roundtrip_validation_and_conflicts(target):
     )
     with pytest.raises(jubilant.TaskError):
         action(juju, app, "apply-config", bad)
-    assert action(juju, app, "get-config", {"zone": "x.dwellir.com"}) == current
+    assert action(juju, app, "get-config", {"zone": LOCAL_ZONE}) == current
     assert unrelated_zone_hashes(juju, app) == before_other_zones
     assert "192.0.2.201" in juju.ssh(
-        f"{app}/0", "dig @127.0.0.1 charm-check.x.dwellir.com A +short"
+        f"{app}/0", f"dig @127.0.0.1 charm-check.{LOCAL_ZONE} A +short +norecurse"
     )
     # Recover the persisted validation warning using the known-good live zone.
     # Later retained-model tests require a healthy application at their entry.
@@ -116,7 +122,7 @@ def test_zone_roundtrip_validation_and_conflicts(target):
         "validate-config",
         {
             "scope": "zone",
-            "zone": "x.dwellir.com",
+            "zone": LOCAL_ZONE,
             "expected-sha256": current["sha256"],
             "content-b64": current["content-b64"],
         },
@@ -129,14 +135,15 @@ def test_script_pull_validate_push(target, tmp_path):
     """Exercise the shipped command-line workflow against the real actions."""
     juju, app, _ = target
     root = Path(__file__).resolve().parents[2]
-    zone = tmp_path / "x.zone"
+    ensure_local_zone(juju, app)
+    zone = tmp_path / "local.zone"
     args = [
         "--model",
         juju.model,
         "--unit",
         f"{app}/0",
         "--zone",
-        "x.dwellir.com",
+        LOCAL_ZONE,
         "--file",
         str(zone),
     ]
@@ -242,17 +249,87 @@ def test_health_reports_stopped_and_recovers_only_on_fresh_model(target):
     assert action(juju, app, "get-info", {})["state"] == "running"
 
 
-def test_geoip_sync_remembers_url_and_preserves_valid_data_on_failure(target):
-    """Exercise URL reuse, validation and recovery on an opted-in lab unit."""
+@pytest.fixture(scope="module")
+def geoip_downloads(target):
+    """Serve pinned raw, compressed and invalid data on the test unit's loopback."""
     if os.environ.get("GDNSD_TEST_GEOIP") != "1":
-        pytest.skip("GeoIP replacement requires GDNSD_TEST_GEOIP=1 on the fresh model")
-    juju, app, artifact = target
+        pytest.skip("set GDNSD_TEST_GEOIP=1 on a dedicated test unit")
+    juju, app, _ = target
     assert not unrelated_zone_hashes(juju, app).strip(), "use a dedicated lab unit"
-    import json
 
-    provenance = json.loads((Path(__file__).parents[1] / "data/provenance.json").read_text())
-    url = provenance["url"]
-    expected = provenance["sha256"]
+    data = Path(__file__).parents[1] / "data"
+    database = (data / "GeoIP2-City-Test.mmdb").read_bytes()
+    expected = json.loads((data / "provenance.json").read_text())["sha256"]
+    assert hashlib.sha256(database).hexdigest() == expected
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as bundle:
+        member = tarfile.TarInfo("GeoIP2-City-Test.mmdb")
+        member.size = len(database)
+        bundle.addfile(member, io.BytesIO(database))
+
+    unit = f"{app}/0"
+    directory = juju.ssh(unit, "mktemp -d /tmp/gdnsd-test-geoip.XXXXXXXX").strip()
+    service = Path(directory).name.replace(".", "-") + ".service"
+    files = {
+        "city.mmdb": database,
+        "city.tar.gz": archive.getvalue(),
+        "invalid.mmdb": b"not a MaxMind database",
+    }
+    script = """
+import base64
+import functools
+import http.server
+import json
+import sys
+from pathlib import Path
+
+directory = Path(sys.argv[1])
+for name, data in json.loads(sys.argv[2]).items():
+    (directory / name).write_bytes(base64.b64decode(data))
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=directory)
+with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+    (directory / "port").write_text(str(server.server_port))
+    server.serve_forever()
+"""
+    encoded = json.dumps({name: base64.b64encode(value).decode() for name, value in files.items()})
+    try:
+        juju.ssh(
+            unit,
+            shlex.join(
+                [
+                    "sudo",
+                    "systemd-run",
+                    "--quiet",
+                    "--collect",
+                    "--unit",
+                    service,
+                    "--property=RuntimeMaxSec=1800",
+                    "/usr/bin/python3",
+                    "-c",
+                    script,
+                    directory,
+                    encoded,
+                ]
+            ),
+        )
+        port_file = shlex.quote(directory + "/port")
+        port = juju.ssh(
+            unit,
+            f"timeout 15 sh -c 'until test -s {port_file}; do sleep 0.1; done; cat {port_file}'",
+        ).strip()
+        assert port.isdecimal()
+        yield f"http://127.0.0.1:{port}", expected, hashlib.sha256(archive.getvalue()).hexdigest()
+    finally:
+        juju.ssh(
+            unit, f"sudo systemctl stop {shlex.quote(service)}; rm -rf -- {shlex.quote(directory)}"
+        )
+
+
+def test_geoip_sync_remembers_url_and_preserves_valid_data_on_failure(target, geoip_downloads):
+    """Exercise URL reuse, validation and recovery on an opted-in lab unit."""
+    juju, app, artifact = target
+    base_url, expected, _ = geoip_downloads
+    url = base_url + "/city.mmdb"
     database = "/etc/gdnsd/geoip/GeoLite2-City.mmdb"
     before_pid = juju.ssh(f"{app}/0", "systemctl show gdnsd.service --property MainPID")
     result = action(juju, app, "sync-geoip", {"url": url, "sha256": expected})
@@ -265,7 +342,7 @@ def test_geoip_sync_remembers_url_and_preserves_valid_data_on_failure(target):
     reused = action(juju, app, "sync-geoip", {})
     assert reused["url"] == url and not reused["changed"]
     assert juju.ssh(f"{app}/0", "systemctl show gdnsd.service --property MainPID") == after_pid
-    bad_url = url.rsplit("/test-data/", 1)[0] + "/README.md"
+    bad_url = base_url + "/invalid.mmdb"
     with pytest.raises(jubilant.TaskError) as failure:
         action(juju, app, "sync-geoip", {"url": bad_url})
     assert failure.value.task.results["url"] == bad_url
@@ -277,7 +354,7 @@ def test_geoip_sync_remembers_url_and_preserves_valid_data_on_failure(target):
     with pytest.raises(jubilant.TaskError) as failure:
         action(juju, app, "sync-geoip", {})
     assert failure.value.task.results["url"] == bad_url
-    logs = juju.ssh(f"{app}/0", "sudo tail -n 300 /var/log/juju/unit-gdnsd-vm-0.log")
+    logs = juju.ssh(f"{app}/0", f"sudo tail -n 300 /var/log/juju/unit-{app}-0.log")
     assert "MaxMind database validation failed" in logs
     fixed = action(juju, app, "sync-geoip", {"url": url})
     assert not fixed["changed"]
@@ -290,16 +367,18 @@ def test_geoip_sync_remembers_url_and_preserves_valid_data_on_failure(target):
     assert not unrelated_zone_hashes(juju, app).strip(), "use a dedicated lab unit"
 
 
-def test_compressed_geoip_operator_download(target, tmp_path):
-    """Upgrade the isolated test server using an operator-supplied compressed URL."""
-    url = os.environ.get("GDNSD_COMPRESSED_GEOIP_URL")
-    if not url:
-        pytest.skip("set GDNSD_COMPRESSED_GEOIP_URL for the operator-supplied data test")
-    if os.environ.get("GDNSD_TEST_GEOIP") != "1":
-        pytest.fail("compressed database test requires explicit GDNSD_TEST_GEOIP=1")
+def test_compressed_geoip_download_and_routing(target, geoip_downloads):
+    """Install a pinned archive and query routing decisions through the local daemon."""
     juju, app, _ = target
-    assert not unrelated_zone_hashes(juju, app).strip(), "use a dedicated lab unit"
-    # A single always-up x resource ensures native gdnsd actually uses this DB.
+    base_url, database_digest, archive_digest = geoip_downloads
+    url = base_url + "/city.tar.gz"
+    installed = action(juju, app, "sync-geoip", {"url": url, "sha256": archive_digest})
+    assert installed["url"] == url
+    assert installed["download-format"] == "tar.gz"
+    assert installed["database-type"] == "GeoIP2-City"
+    assert installed["sha256"] == database_digest
+    assert action(juju, app, "get-info", {})["geoip-sha256"] == database_digest
+    ensure_local_zone(juju, app)
     current = action(juju, app, "get-config", {"scope": "global"})
     config = base64.b64decode(current["content-b64"]).decode()
     if "geoip_compressed_test" not in config:
@@ -336,7 +415,7 @@ plugins => {
                 "content-b64": base64.b64encode(config.encode()).decode(),
             },
         )
-    current = action(juju, app, "get-config", {"zone": "x.dwellir.com"})
+    current = action(juju, app, "get-config", {"zone": LOCAL_ZONE})
     zone = base64.b64decode(current["content-b64"]).decode()
     if "geoip-upgrade-check " not in zone:
         serial = re.search(r"(SOA\s+\S+\s+\S+\s+)(\d+)", zone)
@@ -348,67 +427,33 @@ plugins => {
             app,
             "apply-config",
             {
-                "zone": "x.dwellir.com",
+                "zone": LOCAL_ZONE,
                 "expected-sha256": current["sha256"],
                 "content-b64": base64.b64encode(zone.encode()).decode(),
             },
         )
-    before = action(juju, app, "get-info", {})
-    before_pid = juju.ssh(f"{app}/0", "systemctl show gdnsd.service --property MainPID")
-    params = {"url": url}
-    if checksum := os.environ.get("GDNSD_COMPRESSED_GEOIP_SHA256"):
-        params["sha256"] = checksum
-    installed = action(juju, app, "sync-geoip", params)
-    assert installed["url"] == url
-    assert installed["download-format"] == "tar.gz"
-    assert installed["database-type"] == "GeoLite2-City"
-    after = action(juju, app, "get-info", {})
-    assert after["geoip-sha256"] == installed["sha256"]
-    if expected := os.environ.get("GDNSD_COMPRESSED_DATABASE_SHA256"):
-        assert after["geoip-sha256"] == expected
-    if expected := os.environ.get("GDNSD_COMPRESSED_BUILD_TIME"):
-        assert after["geoip-build-time"] == expected
-    if before.get("geoip-sha256") != after["geoip-sha256"]:
-        assert installed["changed"]
-        assert juju.ssh(f"{app}/0", "systemctl show gdnsd.service --property MainPID") != before_pid
+    info = action(juju, app, "get-info", {})
     status = juju.status().apps[app].units[f"{app}/0"].workload_status
-    assert status.current == "active" and after["geoip-build-time"] in status.message
-    checks = []
-    for address, expected in [
-        ("8.8.8.8", "192.0.2.22"),
-        ("81.2.69.142", "192.0.2.21"),
-        ("18.181.231.202", "192.0.2.23"),
+    assert status.current == "active" and info["geoip-build-time"] in status.message
+    for subnet, expected in [
+        ("81.2.69.160/32", "192.0.2.21"),  # Europe in the pinned database.
+        ("216.160.83.56/32", "192.0.2.22"),  # North America.
+        ("2001:218::/128", "192.0.2.23"),  # Asia.
     ]:
         answer = juju.ssh(
             f"{app}/0",
-            "dig @127.0.0.1 geoip-upgrade-check.x.dwellir.com "
-            f"A +subnet={address}/32 +noall +answer",
+            f"dig @127.0.0.1 geoip-upgrade-check.{LOCAL_ZONE} A +subnet={subnet} +short +norecurse",
         )
-        assert expected in answer
-        checks.append({"ecs": address, "answer": answer.strip()})
+        assert answer.split() == [expected]
     after_pid = juju.ssh(f"{app}/0", "systemctl show gdnsd.service --property MainPID")
     reused = action(juju, app, "sync-geoip", {})
     assert reused["url"] == url and not reused["changed"]
     assert juju.ssh(f"{app}/0", "systemctl show gdnsd.service --property MainPID") == after_pid
     assert not unrelated_zone_hashes(juju, app).strip(), "use a dedicated lab unit"
-    # Keep the private share token out of portable evidence and version control.
-    import json
-
-    evidence = {
-        "installed": {k: v for k, v in installed.items() if k != "url"},
-        "reused": {k: v for k, v in reused.items() if k != "url"},
-        "info": after,
-        "ecs_checks": checks,
-        "status": status.message,
-    }
-    if output := os.environ.get("GDNSD_COMPRESSED_RESULT_FILE"):
-        Path(output).write_text(json.dumps(evidence, indent=2) + "\n")
 
 
 def test_full_global_config_read(target, tmp_path):
     """Pull the deployed global config across the real Juju action boundary."""
-    import hashlib
-
     juju, app, _ = target
     before_other_zones = unrelated_zone_hashes(juju, app)
     expected = juju.ssh(f"{app}/0", "sudo sha256sum /etc/gdnsd/config").split()[0]

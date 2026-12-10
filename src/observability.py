@@ -82,8 +82,7 @@ def payload(charm):
                                 "could not be collected for two minutes."
                             ),
                             "runbook_url": (
-                                "https://docs.internal.dwellir.com/docs/operations/"
-                                "grafana_alert_runbooks/gra_0017_gdnsd_down"
+                                "https://github.com/dwellir-public/gdnsd-vm-operator#metrics-and-logs"
                             ),
                         },
                     }
