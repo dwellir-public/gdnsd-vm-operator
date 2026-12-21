@@ -102,10 +102,13 @@ Healthy status observations do not clear that record.
 ## Observability
 
 `src/exporter.py` is a stdlib HTTP exporter for the installed daemon's
-`gdnsdctl -t 5 -o stats` output. Its subprocess has a six-second timeout, within
-the collector's ten-second scrape timeout. It validates native nonnegative
-integer counters before exposing any native sample. Collection failure exposes
-only `gdnsd_scrape_success 0`, and logs the exception. It never changes DNS state.
+`gdnsdctl -t 5 -o stats` and `gdnsdctl -t 5 -o states` output. The two
+subprocesses have six- and three-second timeouts, together within the collector's
+ten-second scrape timeout. It validates native nonnegative integer counters
+before exposing any native sample, and accepts only UP and DOWN monitor states.
+Each collection fails on its own: a failure exposes `gdnsd_scrape_success 0` or
+`gdnsd_states_scrape_success 0`, omits that collection's samples, and logs the
+exception. It never changes DNS state.
 
 `src/observability.py` owns the auxiliary systemd unit and installed exporter
 script. The service runs as gdnsd, binds to loopback and reads gdnsd's private

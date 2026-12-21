@@ -316,7 +316,15 @@ updates this auxiliary service without restarting or upgrading gdnsd.
 Counters cover every zone served by the daemon, including direct test queries
 and local health probes. They do not distinguish traffic by zone. This implementation does not record client addresses or query names.
 `gdnsd_scrape_success` is zero when collection or validation fails. Failed
-scrapes omit native counters rather than reporting false zeros. The exporter
+scrapes omit native counters rather than reporting false zeros.
+
+The exporter also reads `gdnsdctl states`, the health monitor state of each
+`<address>/<service type>` pair. `gdnsd_service_up` is the state gdnsd answers
+with, 1 for UP and 0 for DOWN. `gdnsd_service_monitor_up` is the latest monitor
+result. They differ only when an operator forces a state, which sets
+`forced="true"`. Pairs without a monitor are omitted. A DOWN pair means gdnsd has
+stopped handing out that address for that service, so a failover is in effect.
+`gdnsd_states_scrape_success` reports state collection apart from the counters. The exporter
 logs the failure to its journal. Native uptime and counters reset with gdnsd.
 
 Attach a compatible alloy-sub over both `juju-info` and `machine-observability`.
@@ -360,6 +368,8 @@ sum by (juju_model, protocol) (rate(gdnsd_requests_total[5m]))
 sum by (juju_model, rcode) (rate(gdnsd_responses_total[5m]))
 sum by (juju_model, protocol, operation) (rate(gdnsd_transport_errors_total[5m]))
 gdnsd_scrape_success
+sum by (juju_model, service_type) (1 - gdnsd_service_up)
+gdnsd_service_up == 0
 ```
 
 To diagnose local collection, run `curl -fsS http://127.0.0.1:9153/metrics` on

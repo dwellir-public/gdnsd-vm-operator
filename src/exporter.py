@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Expose server-wide native gdnsd counters to a colocated collector."""
+"""Expose native gdnsd counters and monitored states to a colocated collector."""
 
 from __future__ import annotations
 
@@ -74,28 +74,82 @@ def render(data: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _label(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def render_states(data: dict) -> str:
+    """Expose each monitored address and service type as 1 (UP) or 0 (DOWN)."""
+    metrics = {
+        "state": ("gdnsd_service_up", "State gdnsd answers with, including admin overrides."),
+        "real_state": ("gdnsd_service_monitor_up", "Latest health monitor result."),
+    }
+    lines = []
+    for field, (name, help_text) in metrics.items():
+        lines.extend((f"# HELP {name} {help_text}", f"# TYPE {name} gauge"))
+        for desc, states in sorted(data.items()):
+            state = states[field]
+            if state == "NA":  # virtual service without a monitor type
+                continue
+            if state.rstrip("!") not in ("UP", "DOWN"):
+                raise ValueError(f"Unknown gdnsd state {state!r} for {desc}")
+            # gdnsd names a monitor "<address>/<service type>"; "!" marks an admin override.
+            address, _, service_type = desc.rpartition("/")
+            forced = "true" if state.endswith("!") else "false"
+            lines.append(
+                f'{name}{{address="{_label(address)}",service_type="{_label(service_type)}",'
+                f'forced="{forced}"}} {int(state.startswith("UP"))}'
+            )
+    return "\n".join(lines) + "\n"
+
+
+def _gdnsdctl(action: str, timeout: int, limit: int) -> dict:
+    # gdnsdctl -t accepts 5-300; the subprocess timeout is the real bound. stats (6 s)
+    # plus states (3 s) stay within the collector's 10 s scrape timeout.
+    result = subprocess.run(
+        ["/usr/bin/gdnsdctl", "-t", "5", "-o", action],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=True,
+    )
+    if len(result.stdout) > limit:
+        raise ValueError(f"Oversized native {action} response")
+    return json.loads(result.stdout)
+
+
+_ERRORS = (
+    OSError,
+    subprocess.SubprocessError,
+    TimeoutError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+)
+
+
 def collect() -> str:
-    """Fail visibly without fabricating zero native counters."""
-    success = 0
-    native = ""
+    """Fail visibly without fabricating zero native counters or states."""
+    success = states_success = 0
+    native = states = ""
     try:
-        result = subprocess.run(
-            ["/usr/bin/gdnsdctl", "-t", "5", "-o", "stats"],
-            capture_output=True,
-            text=True,
-            timeout=6,
-            check=True,
-        )
-        if len(result.stdout) > 65536:
-            raise ValueError("Oversized native stats response")
-        native = render(json.loads(result.stdout))
+        native = render(_gdnsdctl("stats", 6, 65536))
         success = 1
-    except (OSError, subprocess.SubprocessError, TimeoutError, ValueError, KeyError, TypeError):
+    except _ERRORS:
         logger.exception("Unable to collect or validate gdnsd native stats")
+    try:
+        states = render_states(_gdnsdctl("states", 3, 4 << 20))
+        states_success = 1
+    except _ERRORS:
+        logger.exception("Unable to collect or validate gdnsd monitored states")
     return (
         "# HELP gdnsd_scrape_success Native stats collection succeeded.\n"
         "# TYPE gdnsd_scrape_success gauge\n"
-        f"gdnsd_scrape_success {success}\n" + native
+        f"gdnsd_scrape_success {success}\n"
+        "# HELP gdnsd_states_scrape_success Monitored state collection succeeded.\n"
+        "# TYPE gdnsd_states_scrape_success gauge\n"
+        f"gdnsd_states_scrape_success {states_success}\n" + native + states
     )
 
 
