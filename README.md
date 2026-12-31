@@ -1,6 +1,7 @@
 # gdnsd-vm
 
-A Juju machine charm for the gdnsd authoritative DNS server on Ubuntu 24.04.
+A Juju machine charm for the gdnsd authoritative DNS server on Ubuntu 24.04 and
+26.04.
 It installs the prebuilt package from Ubuntu's signed APT repositories when the
 package is absent. It adopts an existing installation and preserves its files.
 Package upgrades remain an operator responsibility. Refreshing the charm does
@@ -165,8 +166,9 @@ juju deploy gdnsd-vm --channel latest/edge \
 juju expose gdnsd-vm --model CONTROLLER:MODEL
 ```
 
-For a local build, run `charmcraft pack` and deploy the generated
-`gdnsd-vm_amd64.charm` file instead.
+Use `--base ubuntu@26.04` for an Ubuntu 26.04 machine. For a local build, run
+`charmcraft pack` and deploy the generated `gdnsd-vm_ubuntu@24.04-amd64.charm`
+or `gdnsd-vm_ubuntu@26.04-amd64.charm` file instead.
 
 Verify the actual artifact filename emitted by charmcraft. The charm opens
 UDP/TCP port 53. Fresh installations bind localhost and the unit's private IP;

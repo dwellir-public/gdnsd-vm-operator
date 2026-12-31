@@ -24,26 +24,30 @@ been deployed from the local artifact by this test suite or the recorded manual
 deployment. Deployment is opt-in and refuses an existing application.
 
 ```bash
-CHARM_PATH="$PWD/gdnsd-vm_amd64.charm" \
+CHARM_PATH="$PWD/gdnsd-vm_ubuntu@24.04-amd64.charm" \
 TEST_MODEL=CONTROLLER:MODEL TEST_APPLICATION=gdnsd-vm TEST_MACHINE=0 \
 GDNSD_NONPRODUCTION=1 GDNSD_DEPLOY=1 \
 uv run tox -e integration
 ```
 
-Omit `GDNSD_DEPLOY` to validate an existing deployment. Set `GDNSD_REFRESH=1`
-to exercise refresh from the specified local artifact. Use a different artifact
-revision for refresh checks. The suite creates its own `.example.test` zones and
-queries gdnsd directly on the unit's loopback interface. Global configuration
-checks require a fresh model and `GDNSD_TEST_GLOBAL=1`. Set `GDNSD_TEST_GEOIP=1`
-on that model to test raw and compressed downloads, recovery from invalid data,
-and routing with the pinned MaxMind fixture served over HTTP on loopback.
+The suite deploys on Ubuntu 24.04. For 26.04, set `TEST_BASE=ubuntu@26.04` and
+point `CHARM_PATH` at the 26.04 artifact. Omit `GDNSD_DEPLOY` to validate an
+existing deployment. Set `GDNSD_REFRESH=1` to exercise refresh from the
+specified local artifact. Use a different artifact revision for refresh checks.
+The suite creates its own `.example.test` zones and queries gdnsd directly on
+the unit's loopback interface. Global configuration checks require a fresh model
+and `GDNSD_TEST_GLOBAL=1`. Set `GDNSD_TEST_GEOIP=1` on that model to test raw
+and compressed downloads, recovery from invalid data, and routing with the
+pinned MaxMind fixture served over HTTP on loopback.
 
 ## Releases
 
 The [release workflow](.github/workflows/release.yml) runs manually. It builds
-Ubuntu 24.04 on amd64, uploads the charm to Charmhub's `latest/edge` channel,
-and creates a GitHub release with the artifact and source commit. It uses the
-repository's `CHARMHUB_TOKEN` secret as `CHARMCRAFT_AUTH` during upload.
+Ubuntu 24.04 and 26.04 artifacts on amd64, uploads both to Charmhub's
+`latest/edge` channel, and creates a GitHub release tagged
+`latest-edge-r<rev24>-r<rev26>` with both artifacts and the source commit. It
+uses the repository's `CHARMHUB_TOKEN` secret as `CHARMCRAFT_AUTH` during
+upload.
 
 ```bash
 gh workflow run release.yml --repo dwellir-public/gdnsd-vm-operator --ref main
@@ -82,7 +86,7 @@ zone and verifies active status. No production fault injection is permitted.
 After packing, select the explicit retained nonproduction model and artifact:
 
 ```bash
-TEST_MODEL=CONTROLLER:MODEL CHARM_PATH="$PWD/gdnsd-vm_amd64.charm" \
+TEST_MODEL=CONTROLLER:MODEL CHARM_PATH="$PWD/gdnsd-vm_ubuntu@24.04-amd64.charm" \
 GDNSD_NONPRODUCTION=1 GDNSD_REFRESH=1 \
 uv run tox -e integration -- -k 'refresh_preserves or soa_observation'
 ```

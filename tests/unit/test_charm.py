@@ -1,5 +1,6 @@
 """Exercise Juju lifecycle and action contracts without host mutations."""
 
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,6 +10,8 @@ import yaml
 from ops.testing import Address, BindAddress, Context, Network, State
 
 from charm import GdnsdCharm
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
@@ -808,3 +811,11 @@ def test_soa_problem_keeps_invalid_request_error_priority(ctx, workload):
         "Supply a valid configuration request"
     )
     assert "SOA example.test" in failure.value.state.unit_status.message
+
+
+def test_release_publishes_every_platform():
+    """A platform without an upload step is built but never published, and nothing else fails."""
+    platforms = set(yaml.safe_load((ROOT / "charmcraft.yaml").read_text())["platforms"])
+    workflow = (ROOT / ".github/workflows/release.yml").read_text()
+    uploaded = re.findall(r"charmcraft upload .*/gdnsd-vm_(\S+)-amd64\.charm", workflow)
+    assert {f"{base}:amd64" for base in uploaded} == platforms
