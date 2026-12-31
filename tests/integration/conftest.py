@@ -22,6 +22,7 @@ def target():
     assert status.model.name == model.split(":", 1)[1].split("/")[-1]
     if os.environ.get("GDNSD_DEPLOY") == "1":
         assert app not in status.apps, "refusing to replace an existing application"
-        juju.deploy(artifact, app, base="ubuntu@24.04", to=os.environ.get("TEST_MACHINE", "0"))
+        base = os.environ.get("TEST_BASE") or "ubuntu@24.04"
+        juju.deploy(artifact, app, base=base, to=os.environ.get("TEST_MACHINE", "0"))
     juju.wait(lambda s: app in s.apps and jubilant.all_active(s, app), timeout=600)
     return juju, app, artifact
